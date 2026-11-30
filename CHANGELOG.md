@@ -44,6 +44,10 @@
 * The init-time check no longer requires the boundary-forcing dates of a checkpoint without an `output_mask`:
   anemoi-inference builds no boundary-forcing providers for it and never reads that input, so a rollout longer
   than the `input` dataset's last date was refused for nothing.
+* The frames of a step are released before the model computes the next step: the rollout generators (the
+  forecast source, the station wrapper, the `truths:` split) and the multi-dataset / multi-truth driver no
+  longer keep the previous step's frames, nor the lead-0 frame, on the device through the next model call.
+  Scores are unchanged; the peak GPU memory of a 3-truth run drops by about 0.7 GiB (SGM, 5 members).
 
 ### Changes
 

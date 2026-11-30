@@ -885,6 +885,7 @@ class MultiEvaluation:
                     if evaluation.include_lead_zero:
                         for frame in evaluation._initial_frames(init_time):
                             evaluation.add_frame(states[name], frame, timers[name], charge_model=False)
+                            del frame  # not kept on the GPU through the rollout
                 shared.skip()  # the prefetch calls and the lead-0 frames are not the rollout
                 stream = self.forecast.multi_frames(
                     init_time, self.lead_time, {name: self.evaluations[name].variables for name in names}, self.device
@@ -894,6 +895,7 @@ class MultiEvaluation:
                         shared.mark("model")
                         for name in names:
                             self.evaluations[name].add_frame(states[name], frames[name], timers[name], False)
+                        del frames  # free this step's frames (one per truth) before the model computes the next step
                         shared.skip()
                 shared.mark("model")
                 for name in names:

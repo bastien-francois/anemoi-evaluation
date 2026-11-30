@@ -29,6 +29,9 @@ class SharedRollout:
         for names in variables.values():
             union += [name for name in names if name not in union]
         columns = {truth: [union.index(name) for name in names] for truth, names in variables.items()}
+        # Every step's tensors are released before the model computes the next step: the truths' frames are copies
+        # (indexing with a list of columns), so the union frame goes before the yield and the split after it; a
+        # generator's locals would otherwise stay on the device through the next model call.
         for frame in self.source.frames(init_time, lead_time, union, device):
             split = {}
             for truth, names in variables.items():
@@ -37,7 +40,10 @@ class SharedRollout:
                 )
                 view = self.views[truth]
                 split[truth] = view._map(part) if isinstance(view, StationForecast) else part
+                del part
+            del frame
             yield split
+            del split
 
     def __getattr__(self, name: str) -> Any:
         if name in ("source", "views"):

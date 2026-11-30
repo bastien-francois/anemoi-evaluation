@@ -265,7 +265,9 @@ class StationForecast:
     def frames(self, init_time, lead_time, variables, device):
         """The wrapped source's frames, at the stations."""
         for frame in self.source.frames(init_time, lead_time, variables, device):
-            yield self._map(frame)
+            mapped = self._map(frame)
+            del frame  # the grid frame is not kept on the device through the next model call
+            yield mapped
 
     def initial_frame(self, init_time, variables, device):
         """The wrapped source's lead-0 frame, at the stations."""

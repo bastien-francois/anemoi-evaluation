@@ -906,7 +906,10 @@ class InferenceForecastSource(ForecastSourceBase):
         self._derive_columns = {name: requested} if base != requested else None
         try:
             for frames in self.multi_frames(init_time, lead_time, {name: base}, device):
-                yield frames[name]
+                frame = frames[name]
+                del frames
+                yield frame
+                del frame  # released before the model computes the next step
         finally:
             self._derive_columns = None
 
