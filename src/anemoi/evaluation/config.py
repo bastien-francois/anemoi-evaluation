@@ -478,7 +478,31 @@ class EvaluationConfig(_Model):
     height_correction: dict[str, HeightCorrectionConfig] | None = None
     # several truths scored from one rollout (one result file per truth, output.path with {truth})
     truths: dict[str, TruthConfig] | None = None
+    # the leading members 1..m of one rollout scored as an ensemble for every m (one result file per subset,
+    # output.path with {member_subset})
+    member_subsets: list[int] | None = None
     log_level: str = "INFO"
+
+    @field_validator("member_subsets")
+    @classmethod
+    def _check_member_subsets(cls, value: list[int] | None) -> list[int] | None:
+        if value is None:
+            return value
+        if not value:
+            raise ValueError("member_subsets: name at least one subset size, or leave the key out")
+        if any(size < 1 for size in value) or any(b <= a for a, b in zip(value, value[1:])):
+            raise ValueError(f"member_subsets: sizes must be positive and strictly increasing, got {value}")
+        return value
+
+    @model_validator(mode="after")
+    def _member_subsets(self) -> EvaluationConfig:
+        if self.member_subsets is None:
+            return self
+        if self.truths is not None:
+            raise ValueError("member_subsets and truths cannot be combined; score one truth per run")
+        if self.output is not None and "{member_subset}" not in self.output.path:
+            raise ValueError("with `member_subsets`, output.path needs a {member_subset} placeholder (one file per subset)")
+        return self
 
     @model_validator(mode="after")
     def _stations(self) -> EvaluationConfig:

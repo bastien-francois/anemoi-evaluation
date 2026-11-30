@@ -41,6 +41,9 @@ from anemoi.evaluation.config import load_config
 from anemoi.evaluation.stations import ObstableTargets
 from anemoi.evaluation.stations import StationForecast
 from anemoi.evaluation.truths import SharedRollout
+from anemoi.evaluation.member_subsets import MemberSubsetForecast
+from anemoi.evaluation.member_subsets import SharedTargets
+from anemoi.evaluation.member_subsets import SubsetRollout
 from anemoi.evaluation.config import per_dataset
 from anemoi.evaluation.frame import Frame
 from anemoi.evaluation.metrics import Metric
@@ -329,11 +332,15 @@ class Evaluation:
         """Model calls one init time needs and the lead time they compute, from the forecast source."""
         return self.forecast.model_calls(self.lead_time)
 
+    def _rollout_members(self) -> int:
+        """The members of the rollout: the forecast's, or for a member subset those of the whole shared rollout."""
+        return getattr(self.forecast, "rollout_members", None) or self.forecast.members
+
     def _local_members(self) -> int:
         """The members this process runs: all of them, or this rank's block in a member group."""
         if self.member_group is None:
-            return self.forecast.members
-        block = self.member_group.block(self.forecast.members)
+            return self._rollout_members()
+        block = self.member_group.block(self._rollout_members())
         return block.stop - block.start
 
     def time_estimate(self, step_time: float, n_init: int, shards: int = 1) -> dict:
@@ -413,7 +420,7 @@ class Evaluation:
                 "target_to_device": len(valid_times) * row,
                 "target_rows_read": len(valid_times) * targets.get("row_bytes", row),
                 "cache_for_all_rows": len(set(valid_times)) * row,
-                "frame": members * row,
+                "frame": self._rollout_members() * row,
                 "aggregator_weights": n * r * 8,
                 "statistics_temporaries": 3 * scored * n * 8,
                 # one variable at a time: the float64 members, centred, and the sort's values and indices (pairs)
@@ -761,9 +768,10 @@ class MultiEvaluation:
     def __init__(
         self, evaluations: dict[str, Evaluation], forecast: InferenceForecastSource | None = None, kind: str = "dataset"
     ) -> None:
-        """`kind` "truth": the evaluations are the truths of one dataset (`truths:`), each with its own lead 0."""
-        if kind not in ("dataset", "truth"):
-            raise ValueError(f"kind must be 'dataset' or 'truth', got {kind!r}")
+        """`kind` "truth": the evaluations are the truths of one dataset (`truths:`), each with its own lead 0;
+        "member_subset": they are leading-member subsets of one rollout (`member_subsets:`), one per size."""
+        if kind not in ("dataset", "truth", "member_subset"):
+            raise ValueError(f"kind must be 'dataset', 'truth' or 'member_subset', got {kind!r}")
         if not evaluations:
             raise ValueError(f"a multi-{kind} evaluation needs at least one {kind}")
         self.kind = kind
@@ -807,7 +815,8 @@ class MultiEvaluation:
 
     def split_members(self, group: MemberGroup) -> None:
         """Make this process rank `group.rank` of a member group, for every dataset (see `Evaluation.split_members`):
-        the rollout is split once, and every dataset scores its own block of its variables."""
+        the rollout is split once, and every dataset scores its own block of its variables. For member subsets
+        every subset scores the same block, of its own leading members (the exchange keeps the global order)."""
         if self.forecast is None:
             raise ValueError("only an anemoi_inference forecast can split its members over ranks")
         if self.kind == "truth":
@@ -1093,6 +1102,13 @@ def build(
         # the runner reads every dataset's inputs whether or not the dataset is scored (FR-7)
         for name in skipped:
             forecast.check_init_times(config.init_times.resolve(), config.lead_time, dataset=name)
+    if config.member_subsets is not None:
+        if len(names) != 1:
+            raise ValueError(f"member_subsets need a run that scores one dataset, got {names}")
+        view = views[names[0]]
+        if isinstance(view, DatasetForecast):
+            view.solo = True
+        return _member_subset_evaluation(config, evaluations[names[0]])
     if len(names) == 1:
         view = views[names[0]]
         if isinstance(view, DatasetForecast):  # one dataset of a multi-dataset checkpoint: it owns the runner
@@ -1143,6 +1159,42 @@ def _build_truths(config: EvaluationConfig, forecast: ForecastSource | None) -> 
         evaluations[name]._config = config
         views[name] = view
     evaluation = MultiEvaluation(evaluations, SharedRollout(forecast, views), kind="truth")
+    evaluation._config = config
+    return evaluation
+
+
+def _member_subset_evaluation(config: EvaluationConfig, full: Evaluation) -> MultiEvaluation:
+    """One `Evaluation` per size of `member_subsets`, each scoring the leading members of `full`'s rollout with
+    `full`'s settings; the rollout, its date check, its lead-0 frames and the target rows are shared."""
+    sizes = {str(size): size for size in config.member_subsets}
+    rollout = SubsetRollout(full.forecast, sizes)
+    rollout._checked.add((tuple(full.init_times), full.lead_time))  # building `full` ran the date check
+    targets = SharedTargets(full.targets)
+    weights = None if full._default_weights else full._weights_spec if full._weights_spec is not None else full._weights
+    evaluations = {}
+    for name, size in sizes.items():
+        try:
+            evaluation = Evaluation(
+                MemberSubsetForecast(rollout, size),
+                targets,
+                full.init_times,
+                full.lead_time,
+                config.metrics,
+                full.variables,
+                weights,
+                full._regions,
+                config.bins.model_dump(),
+                on_missing_target=full.on_missing_target,
+                include_lead_zero=full.include_lead_zero,
+                climatology=full.climatology,
+                forecast_minimum=full.forecast_minimum or None,
+                dataset=full.dataset,
+            )
+        except ValueError as error:
+            raise ValueError(f"member subset {size}: {error}") from error
+        evaluation._config = config
+        evaluations[name] = evaluation
+    evaluation = MultiEvaluation(evaluations, rollout, kind="member_subset")
     evaluation._config = config
     return evaluation
 

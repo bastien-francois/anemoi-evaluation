@@ -38,6 +38,12 @@
   processing, accumulation period or type of level, as anemoi-transform compares them. The result file
   records each variable's accumulation `period` next to `param` and `level`, and `merge` refuses inputs
   whose `param`, `level` or `period` disagree.
+* `member_subsets: [m1, m2, ...]` scores the leading members `1..m` of one rollout as an ensemble of `m`
+  members for every listed `m` (strictly increasing, at most `members`), one result file per subset
+  (`{member_subset}` in `output.path`, attr `member_subset`, `members` = m). Members are seeded by their
+  index, so subset `m` scores the forecasts of a run with `members: m`. The date check, the lead-0 frame and
+  the target rows are shared by the subsets; works with `--member-group`; not with `truths`, and for one
+  dataset only. `merge` refuses inputs of different subsets.
 
 ### Fixes
 
