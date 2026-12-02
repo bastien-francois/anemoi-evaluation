@@ -769,7 +769,7 @@ class MultiEvaluation:
         self, evaluations: dict[str, Evaluation], forecast: InferenceForecastSource | None = None, kind: str = "dataset"
     ) -> None:
         """`kind` "truth": the evaluations are the truths of one dataset (`truths:`), each with its own lead 0;
-        "member_subset": they are leading-member subsets of one rollout (`member_subsets:`), one per size."""
+        "member_subset": they are member subsets of one rollout (`member_subsets:`), one per subset."""
         if kind not in ("dataset", "truth", "member_subset"):
             raise ValueError(f"kind must be 'dataset', 'truth' or 'member_subset', got {kind!r}")
         if not evaluations:
@@ -1164,18 +1164,19 @@ def _build_truths(config: EvaluationConfig, forecast: ForecastSource | None) -> 
 
 
 def _member_subset_evaluation(config: EvaluationConfig, full: Evaluation) -> MultiEvaluation:
-    """One `Evaluation` per size of `member_subsets`, each scoring the leading members of `full`'s rollout with
-    `full`'s settings; the rollout, its date check, its lead-0 frames and the target rows are shared."""
-    sizes = {str(size): size for size in config.member_subsets}
-    rollout = SubsetRollout(full.forecast, sizes)
+    """One `Evaluation` per subset of `member_subsets` (leading members or a list of positions), each scoring
+    its members of `full`'s rollout with `full`'s settings; the rollout, its date check, its lead-0 frames and the
+    target rows are shared."""
+    selections = config.member_subset_selections()
+    rollout = SubsetRollout(full.forecast, selections)
     rollout._checked.add((tuple(full.init_times), full.lead_time))  # building `full` ran the date check
     targets = SharedTargets(full.targets)
     weights = None if full._default_weights else full._weights_spec if full._weights_spec is not None else full._weights
     evaluations = {}
-    for name, size in sizes.items():
+    for name, selection in selections.items():
         try:
             evaluation = Evaluation(
-                MemberSubsetForecast(rollout, size),
+                MemberSubsetForecast(rollout, selection),
                 targets,
                 full.init_times,
                 full.lead_time,
@@ -1191,7 +1192,7 @@ def _member_subset_evaluation(config: EvaluationConfig, full: Evaluation) -> Mul
                 dataset=full.dataset,
             )
         except ValueError as error:
-            raise ValueError(f"member subset {size}: {error}") from error
+            raise ValueError(f"member subset {name}: {error}") from error
         evaluation._config = config
         evaluations[name] = evaluation
     evaluation = MultiEvaluation(evaluations, rollout, kind="member_subset")

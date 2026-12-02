@@ -41,9 +41,13 @@
 * `member_subsets: [m1, m2, ...]` scores the leading members `1..m` of one rollout as an ensemble of `m`
   members for every listed `m` (strictly increasing, at most `members`), one result file per subset
   (`{member_subset}` in `output.path`, attr `member_subset`, `members` = m). Members are seeded by their
-  index, so subset `m` scores the forecasts of a run with `members: m`. The date check, the lead-0 frame and
-  the target rows are shared by the subsets; works with `--member-group`; not with `truths`, and for one
-  dataset only. `merge` refuses inputs of different subsets.
+  index, so subset `m` scores the forecasts of a run with `members: m`. `member_subsets` also takes a mapping
+  of subset names to lists of member positions (counted from 0, in any order), for example
+  `{eda1x30: [0, ..., 29], eda12x15: [0, ..., 14, 30, ..., 44]}`: each list scores the forecasts of those
+  members alone, and its name goes into `{member_subset}`. A subset of leading members, or of one ascending run
+  of positions, is a view of the rollout's frame; any other list is copied while it is scored, one subset at
+  a time. The date check, the lead-0 frame and the target rows are shared by the subsets; works with
+  `--member-group`; not with `truths`, and for one dataset only. `merge` refuses inputs of different subsets.
 
 ### Fixes
 

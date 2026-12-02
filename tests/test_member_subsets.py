@@ -1,4 +1,4 @@
-"""`member_subsets`: the leading members 1..m of one rollout scored as an ensemble for every m."""
+"""`member_subsets`: sub-ensembles of one rollout (leading members 1..m, or named lists of member positions)."""
 
 import datetime
 import os
@@ -14,6 +14,7 @@ from anemoi.evaluation.evaluate import MultiEvaluation
 from anemoi.evaluation.evaluate import build
 from anemoi.evaluation.frame import Frame
 from anemoi.evaluation.frame import Grid
+from anemoi.evaluation.member_subsets import select_members
 from anemoi.evaluation.output import merge
 from anemoi.evaluation.sources.fake import ArrayTargets
 from anemoi.evaluation.sources.fake import FakeForecastSource
@@ -65,6 +66,7 @@ class IndexedMembers(FakeForecastSource):
     rollouts = 0
     initial = 0
     checks = 0
+    ids = None  # the members' identities (their noise), by default 0..M-1: a run of chosen members alone
 
     @staticmethod
     def _noise(member, init_time, step, shape):
@@ -72,7 +74,8 @@ class IndexedMembers(FakeForecastSource):
         return torch.from_numpy(rng.normal(size=shape).astype(np.float32))
 
     def _members(self, base, init_time, step, scale):
-        noise = torch.stack([self._noise(i, init_time, step, base.shape[1:]) for i in range(self.members)])
+        ids = range(self.members) if self.ids is None else self.ids
+        noise = torch.stack([self._noise(i, init_time, step, base.shape[1:]) for i in ids])
         return (base + step * self.drift + scale * noise).float()
 
     def frames(self, init_time, lead_time, variables, device):
@@ -103,8 +106,13 @@ def _forecast(members):
 
 
 def _alone(members):
-    """The run of the first `members` members on their own."""
-    evaluation = build(RUN, forecast=_forecast(members), targets=_targets())
+    """The run of the first `members` members on their own, or of the members at the positions `members`."""
+    if isinstance(members, int):
+        forecast = _forecast(members)
+    else:
+        forecast = _forecast(len(members))
+        forecast.ids = list(members)
+    evaluation = build(RUN, forecast=forecast, targets=_targets())
     return evaluation.run().to_xarray(evaluation.metrics)
 
 
@@ -140,6 +148,45 @@ def test_each_subset_equals_a_run_of_its_members_from_one_rollout():
         assert plans[name]["bytes"]["frame"] == 5 * len(VARIABLES) * N * 4
 
 
+def test_named_member_lists_equal_runs_of_those_members_from_one_rollout():
+    """Named lists of member positions, in any order and across the member axis, score the forecasts of those
+    members alone; the rollout, the lead-0 frame, the date check and the target rows are still shared."""
+    lists = {"eda1x3": [0, 1, 2], "spread": [4, 0, 2], "tail+2": [3, 4], "pair": [3, 1], "all": [0, 1, 2, 3, 4]}
+    evaluation = build({**RUN, "member_subsets": lists}, forecast=_forecast(5), targets=_targets(CountingTargets))
+    assert evaluation.dataset_names == list(lists)
+    states = evaluation.run()
+    assert (IndexedMembers.checks, IndexedMembers.rollouts, IndexedMembers.initial) == (1, 2, 2)
+    assert CountingTargets.reads == 2 * 4
+    for name, members in lists.items():
+        state = states[name]
+        assert state.attrs["member_subset"] == name and state.members == len(members)
+        _assert_same(state.to_xarray(evaluation.metrics[name]), _alone(members), f"subset {name}")
+    assert evaluation.evaluations["spread"].forecast.describe()["member_positions"] == [4, 0, 2]
+    # the same members in another order are the same ensemble (up to the float32 summation order)
+    again = build(
+        {**RUN, "member_subsets": {"a": [0, 2, 4], "b": [4, 2, 0]}}, forecast=_forecast(5), targets=_targets()
+    )
+    scores = {name: state.to_xarray(again.metrics[name]) for name, state in again.run().items()}
+    for key in ("crps", "fair_crps", "spread", "rmse", "rank_histogram"):
+        np.testing.assert_allclose(scores["a"][key].values, scores["b"][key].values, rtol=1e-6, err_msg=key)
+
+
+def test_select_members_views_leading_members_and_runs_and_copies_other_lists():
+    data = torch.arange(6 * 2 * 3, dtype=torch.float32).reshape(6, 2, 3)
+    frame = Frame(T0, 6 * HOUR, T0 + 6 * HOUR, ["2t", "msl"], data)
+    for selection, expected, view in (
+        (4, [0, 1, 2, 3], True),
+        ((2, 3, 4), [2, 3, 4], True),
+        ((5, 0, 3), [5, 0, 3], False),
+    ):
+        subset = select_members(frame, selection)
+        assert torch.equal(subset.data, data[expected]), selection
+        assert (subset.data.untyped_storage().data_ptr() == data.untyped_storage().data_ptr()) is view, selection
+    assert select_members(frame, tuple(range(6))) is frame
+    with pytest.raises(ValueError, match="member 6 of a 6-member frame"):
+        select_members(frame, (0, 6))
+
+
 def test_shards_of_a_subset_merge_into_the_whole_run():
     config = {**RUN, "member_subsets": [2, 4]}
     whole = build(config, forecast=_forecast(4), targets=_targets()).run()
@@ -156,9 +203,17 @@ def test_shards_of_a_subset_merge_into_the_whole_run():
 
 
 def test_config_and_build_checks():
-    for sizes in ([], [0, 2], [3, 2], [2, 2]):
+    for sizes in ([], [0, 2], [3, 2], [2, 2], {}, {"a": []}, {"a": [0, 0]}, {"a": [-1, 2]}, {"a/b": [0]}, {"": [0]}):
         with pytest.raises(ValueError, match="member_subsets"):
             EvaluationConfig.model_validate({**RUN, "member_subsets": sizes})
+    lists = EvaluationConfig.model_validate({**RUN, "member_subsets": {"eda1x2": [0, 5], "ctrl": [1]}})
+    assert lists.member_subset_selections() == {"eda1x2": (0, 5), "ctrl": (1,)}
+    assert EvaluationConfig.model_validate({**RUN, "member_subsets": [2, 5]}).member_subset_selections() == {
+        "2": 2,
+        "5": 5,
+    }
+    with pytest.raises(ValueError, match="member subset b: member_subsets: member 5 of a 5-member forecast"):
+        build({**RUN, "member_subsets": {"a": [0, 4], "b": [1, 5]}}, forecast=_forecast(5), targets=_targets())
     with pytest.raises(ValueError, match="member_subset"):
         EvaluationConfig.model_validate({**RUN, "member_subsets": [2], "output": {"path": "out/run-{shard}.nc"}})
     EvaluationConfig.model_validate({**RUN, "member_subsets": [2], "output": {"path": "out/m{member_subset}/run.nc"}})
@@ -204,9 +259,11 @@ def test_subsets_of_an_inference_rollout_equal_runs_with_fewer_members(tmp_path,
         assert (got["spread"].isel(lead_time=slice(1, None)).values > 0).all()  # the members differ
 
 
-def test_a_member_group_writes_the_files_of_the_unsplit_subsets(tmp_path, monkeypatch):
+@pytest.mark.parametrize("subsets", [[2, 5], {"ends": [4, 0], "mid": [1, 2, 3]}], ids=["leading", "lists"])
+def test_a_member_group_writes_the_files_of_the_unsplit_subsets(tmp_path, monkeypatch, subsets):
     """`run --member-group` on 3 spawned gloo ranks writes, for every subset, the file of the unsplit run of the
-    same config (bit for bit apart from the summed counters), the subset of 2 lying on rank 0's members only."""
+    same config (bit for bit apart from the summed counters): leading subsets (the subset of 2 lying on rank 0's
+    members only) and lists whose members lie on different ranks."""
     import _multi_dataset as fixture
     import yaml
     from test_member_parallel import CLI_THREADS
@@ -228,7 +285,7 @@ def test_a_member_group_writes_the_files_of_the_unsplit_subsets(tmp_path, monkey
 
     def config(label):
         path = str(tmp_path / f"{label}-{{member_subset}}-{{shard}}-{{shards}}.nc")
-        content = {**_config(tmp_path, label, checkpoint, 5, include_lead_zero=True), "member_subsets": [2, 5]}
+        content = {**_config(tmp_path, label, checkpoint, 5, include_lead_zero=True), "member_subsets": subsets}
         content["output"] = {"path": path}
         (tmp_path / f"{label}.yaml").write_text(yaml.safe_dump(content))
         return str(tmp_path / f"{label}.yaml")
@@ -241,5 +298,5 @@ def test_a_member_group_writes_the_files_of_the_unsplit_subsets(tmp_path, monkey
         torch.set_num_threads(threads)
     cases = [{**case, "config": config("split"), "ranks": 3, "port": _free_port(), "args": []}]
     _spawn(_cli_worker, 3, cases, timeout=180.0)
-    for subset in ("2", "5"):
+    for subset in [str(name) for name in subsets]:
         _same_file(str(tmp_path / f"split-{subset}-0-1.nc"), str(tmp_path / f"unsplit-{subset}-0-1.nc"), 3)
