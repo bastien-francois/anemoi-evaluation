@@ -642,8 +642,10 @@ class Evaluation:
                 yield from self._pairs_one(init_time, PhaseTimer())
 
     def _initial_frames(self, init_time: datetime.datetime) -> Iterator[Frame]:
+        # in a member group the source is given every variable and returns this rank's block, as `frames` does
+        variables = self.scored_variables if self.member_group is None else self.variables
         try:
-            yield self.forecast.initial_frame(init_time, self.scored_variables, self.device)
+            yield self.forecast.initial_frame(init_time, variables, self.device)
         except MissingTargetError as error:
             LOG.warning("%s: no lead-0 frame for init %s", error, init_time)
 

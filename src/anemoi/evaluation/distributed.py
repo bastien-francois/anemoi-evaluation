@@ -31,7 +31,7 @@ SUMMED_ATTRS = ("target_reads", "target_cache_hits")
 SUMMED_PREFIXES = ("forcings_",)
 IDENTITY_ATTRS = ("checkpoint_uuid", "config", "package_versions")
 IDENTITY_PREFIXES = ("inference_chunks_",)
-GROUP_TIMEOUT = datetime.timedelta(minutes=10)
+GROUP_TIMEOUT = datetime.timedelta(minutes=30)  # a rank may read its inputs for minutes while the others wait
 
 
 def blocks(count: int, parts: int) -> list[slice]:

@@ -168,6 +168,39 @@ def test_member_inputs_give_each_member_its_own_initial_state_and_10si(monkeypat
     assert source._derive_columns is None
 
 
+def test_member_group_lead0_reads_only_this_ranks_member_inputs(monkeypatch):
+    """In a member group the lead-0 frame is built from this rank's members only (10si derived before the exchange)
+    and the exchange gives every member of this rank's block of the variables; without `member_inputs` the frame is
+    restricted to the block and nothing is exchanged."""
+    import anemoi.evaluation.distributed
+
+    source = member_inputs_source(members=4)
+    read = []
+    source._member_input = lambda member, init_time: read.append(member) or FakeInput(member, init_time)
+    swapped = []
+
+    def fake_swap(data, members):
+        swapped.append((tuple(data.shape), members, data.clone()))
+        return torch.zeros(members, 1, data.shape[2])  # rank 1's block of 3 variables (2 + 1): the third, 10si
+
+    monkeypatch.setattr(anemoi.evaluation.distributed, "swap", fake_swap)
+    source.member_group = anemoi.evaluation.distributed.MemberGroup(rank=1, size=2)
+    lead0 = source.initial_frame(T0, ["2t", "10u", "10si"], CPU)
+    assert sorted(set(read)) == [2, 3]  # rank 1 of 2 holds members 2 and 3 of 4
+    assert lead0.variables == ["10si"] and lead0.data.shape == (4, 1, N)
+    ((shape, members, sent),) = swapped
+    assert shape == (2, 3, N) and members == 4
+    for row, m in enumerate((2, 3)):
+        torch.testing.assert_close(sent[row, 0], torch.full((N,), float(m)))
+        torch.testing.assert_close(sent[row, 1], torch.full((N,), 3.0 * (m + 1)))
+        torch.testing.assert_close(sent[row, 2], torch.full((N,), float(np.hypot(3.0 * (m + 1), 4.0 * (m + 1)))))
+    source.member_inputs = None
+    source._initial_state = lambda name, init_time: FakeInput(0, init_time).create_input_state(dates=[init_time])
+    shared = source.initial_frame(T0, ["2t", "10u", "10si"], CPU)
+    assert len(swapped) == 1 and shared.variables == ["10si"] and shared.data.shape == (4, 1, N)
+    torch.testing.assert_close(shared.data, torch.full((4, 1, N), 5.0))  # member 0's wind: hypot(3, 4)
+
+
 def test_member_inputs_are_opened_once(monkeypatch):
     import anemoi.inference.inputs
     import anemoi.inference.variables

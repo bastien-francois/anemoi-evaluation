@@ -51,6 +51,11 @@
 
 ### Fixes
 
+* The lead-0 frame with `member_inputs` reads the members' input states one at a time and keeps only the scored
+  rows, instead of holding every member's whole input state at once (host memory ran out at 68 members on a 3.6 M
+  node grid). With `--member-group` each rank reads only its own members' inputs and exchanges blocks of variables
+  as for the other lead times, instead of every rank reading every member. The member group's collective timeout
+  is 30 minutes (was 10).
 * The init-time check no longer requires the boundary-forcing dates of a checkpoint without an `output_mask`:
   anemoi-inference builds no boundary-forcing providers for it and never reads that input, so a rollout longer
   than the `input` dataset's last date was refused for nothing.

@@ -1003,7 +1003,13 @@ class InferenceForecastSource(ForecastSourceBase):
     ) -> Frame:
         """Lead-0 frame of `dataset`: the init-time slice of every requested variable present in the input state
         (prognostics), NaN for the others (diagnostics have no analysis), identical for every member unless
-        `member_inputs` gives each member its own input state; derived variables from their components."""
+        `member_inputs` gives each member its own input state; derived variables from their components.
+
+        The members' input states are read one at a time and only the requested rows kept, so that the memory holds
+        one input state, not one per member. In a member group `variables` is every scored variable and the frame
+        holds every member of this rank's block of them, as `frames` gives: with `member_inputs` the rank reads only
+        its own members' input states and exchanges blocks of variables with the other ranks (every rank must call
+        it, as it calls `frames`)."""
         if self.temporal_downscaling:
             raise ValueError("a temporal downscaler has no lead-0 frame: lead 0 is its left bound, an input")
         name = self._resolve_dataset(dataset)
@@ -1012,19 +1018,32 @@ class InferenceForecastSource(ForecastSourceBase):
         base = base_variables(requested, view.variables)
         select_variables(base, view.variables)
         if self.member_inputs is None:
-            member_fields = [self._initial_state(name, init_time)["fields"]]
+            members = [None]
         else:
-            member_fields = [self._member_input_state(m, init_time)["fields"] for m in range(self.members)]
-        data = np.full((len(member_fields), len(base), view.grid.n), np.nan, dtype=np.float32)
-        for rows, fields in zip(data, member_fields):
+            members = list(self._member_indices())
+        data = np.full((len(members), len(base), view.grid.n), np.nan, dtype=np.float32)
+        for rows, member in zip(data, members):
+            if member is None:
+                fields = self._initial_state(name, init_time)["fields"]
+            else:
+                fields = self._member_input_state(member, init_time)["fields"]
             for row, v in zip(rows, base):
                 if v in fields:
                     row[:] = fields[v][-1]
+            del fields  # a member's input state: free it before the next member's is read
         data = torch.from_numpy(data).to(device)
         if self.member_inputs is None:
             data = data.repeat(self.members, 1, 1)
         if base != requested:
             data = derive(data, base, requested).float().contiguous()
+        if self.member_group is not None:
+            if self.member_inputs is None:
+                data = data[:, self.member_group.block(len(requested))].contiguous()
+            else:
+                from anemoi.evaluation.distributed import swap
+
+                data = swap(data, self.members)
+            requested = requested[self.member_group.block(len(requested))]
         return Frame(init_time, datetime.timedelta(0), init_time, requested, data)
 
     def _quiet(self) -> contextlib.AbstractContextManager:
