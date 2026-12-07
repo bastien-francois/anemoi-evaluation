@@ -803,6 +803,43 @@ class RelativeEconomicValue(ReliabilityMetric):
         return value.amax(-1)
 
 
+class CrossedAnova(Metric):
+    """The three mean squares of a crossed ensemble, stacked on an `anova_term` axis: `var_rows`, `var_cols`,
+    `ms_int` (see `statistics.crossed_mean_squares`).
+
+    The run's `rows * cols` members are read row-major as a table, member `cols * k + j` in row `k` and column `j`,
+    e.g. rows the initial states and columns the noise seeds, the same seeds in every row. The values are the
+    weighted means of the per-element terms, unclipped and linear in the sums, so runs pool with their weights; the
+    variance components follow from them, `I = ms_int`, `V_rows = var_rows - ms_int / cols` and
+    `V_cols = var_cols - ms_int / rows`, set to 0 where negative. The mean within-row variance is
+    `V_cols + I` and the mean within-column variance `V_rows + I`, identities of the layout.
+    """
+
+    name = "crossed_anova"
+
+    def __init__(self, rows: int, cols: int) -> None:
+        st.validate_crossed_layout(rows, cols)
+        self.rows, self.cols = rows, cols
+        self.statistics = {f"crossed_{term}": st.CrossedMeanSquare(term, rows, cols) for term in st.CROSSED_TERMS}
+
+    @property
+    def spec(self) -> str | dict:
+        return {self.name: {"rows": self.rows, "cols": self.cols}}
+
+    @property
+    def output_dim(self) -> tuple[str, list] | None:
+        return ("anova_term", list(st.CROSSED_TERMS))
+
+    def bind_members(self, members: int) -> None:
+        if members != self.rows * self.cols:
+            raise ValueError(
+                f"{self.name} reads {self.rows} x {self.cols} = {self.rows * self.cols} members, the run has {members}"
+            )
+
+    def from_means(self, means: dict[str, torch.Tensor], members: int) -> torch.Tensor:
+        return torch.stack([means[f"crossed_{term}"] for term in st.CROSSED_TERMS], dim=-1)
+
+
 class BrierUncertainty(ThresholdMetric):
     """The uncertainty component `UNC` of the Brier score, `obar (1 - obar)`: the difficulty of the threshold in this
     cell, a property of the observations alone. It needs neither levels nor an ensemble size, so it costs the one sum
@@ -855,6 +892,7 @@ REGISTRY: dict[str, type[Metric]] = {
     "rev": RelativeEconomicValue,
     "rank_histogram": RankHistogram,
     "outlier_fraction": OutlierFraction,
+    "crossed_anova": CrossedAnova,
 }
 
 

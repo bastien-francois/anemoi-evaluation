@@ -23,6 +23,10 @@ statistics per level of `0..M`: how much weight the level carries and how much o
 equality on the count, which is exact, rather than on the exceedance fraction. All `2 (M + 1)` statistics of a label
 need the same count and the same observed event, so they share them through `exceedance_counts`, which caches them in
 `aux` per frame under the label.
+
+The crossed mean squares read the members as a `rows x cols` table (row-major) and give the variance of the row
+means, the variance of the column means and the interaction mean square of the two-way layout, the three sums from
+which a crossed design (initial states x the same noise seeds) is split into its variance components.
 """
 
 from __future__ import annotations
@@ -544,6 +548,71 @@ class RankBin(Statistic):
             raise ValueError(f"{self.name} is built for {self.members} members but the frame has {pred.shape[0]}")
         below, ties = rank_counts(pred, target, aux)
         return ((below <= self.k) & (self.k <= below + ties)).double() / (ties + 1.0)
+
+
+CROSSED_TERMS = ("var_rows", "var_cols", "ms_int")
+
+
+def crossed_mean_squares(pred: torch.Tensor, rows: int, cols: int) -> torch.Tensor:
+    """(3, V, N) float64 `var_rows`, `var_cols`, `ms_int` of the members laid out row-major on a `rows x cols` table.
+
+    Member `cols * k + j` is cell `(k, j)`. With `R_k` the row means, `C_j` the column means and `G` the grand mean:
+    `var_rows` is the unbiased variance of the `R_k` (divided by `rows - 1`), `var_cols` that of the `C_j` (divided by
+    `cols - 1`), and `ms_int = sum_kj (F_kj - R_k - C_j + G)^2 / ((rows - 1) (cols - 1))` the interaction mean
+    square of the two-way layout without replication. Computed one variable at a time in float64, like the other
+    ensemble statistics.
+    """
+    out = torch.empty((3, *pred.shape[1:]), dtype=torch.float64, device=pred.device)
+    for v in range(pred.shape[1]):
+        table = pred[:, v].double().reshape(rows, cols, -1)
+        row_means = table.mean(1)
+        col_means = table.mean(0)
+        grand = row_means.mean(0)
+        out[0, v] = row_means.var(0, unbiased=True)
+        out[1, v] = col_means.var(0, unbiased=True)
+        residual = table - row_means[:, None] - col_means[None] + grand
+        out[2, v] = residual.square().sum((0, 1)) / ((rows - 1) * (cols - 1))
+    return out
+
+
+class CrossedMeanSquare(Statistic):
+    """One term of the two-way crossed layout of the members (`crossed_mean_squares`), named `crossed_<term>`.
+
+    The members are cells of a `rows x cols` table filled row-major, e.g. rows the initial states and columns the
+    noise seeds, with the same seeds in every row. The three terms of a frame come from one pass, which the first of
+    them leaves in `aux` for the others. The target plays no part.
+    """
+
+    def __init__(self, term: str, rows: int, cols: int) -> None:
+        if term not in CROSSED_TERMS:
+            raise ValueError(f"crossed term must be one of {CROSSED_TERMS}, got {term!r}")
+        validate_crossed_layout(rows, cols)
+        self.term, self.rows, self.cols = term, rows, cols
+        self.name = f"crossed_{term}"
+        self.min_members = rows * cols
+
+    @property
+    def parameters(self) -> tuple:
+        """The term and the table shape; the shape changes which members are compared."""
+        return (self.term, self.rows, self.cols)
+
+    def _compute(self, pred: torch.Tensor, target: torch.Tensor, aux: dict[str, torch.Tensor]) -> torch.Tensor:
+        if pred.shape[0] != self.rows * self.cols:
+            raise ValueError(
+                f"{self.name} is built for {self.rows} x {self.cols} = {self.rows * self.cols} members "
+                f"but the frame has {pred.shape[0]}"
+            )
+        key = f"crossed_mean_squares_{self.rows}x{self.cols}"
+        if key not in aux:
+            aux[key] = crossed_mean_squares(pred, self.rows, self.cols)
+        return aux[key][CROSSED_TERMS.index(self.term)]
+
+
+def validate_crossed_layout(rows: object, cols: object) -> None:
+    """A crossed table needs at least two rows and two columns, given as integers."""
+    for label, value in (("rows", rows), ("cols", cols)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+            raise ValueError(f"crossed layout: {label} must be an integer >= 2, got {value!r}")
 
 
 def crps_coefficient(alpha: float, members: int) -> float:
