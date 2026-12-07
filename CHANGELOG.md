@@ -48,6 +48,10 @@
   of positions, is a view of the rollout's frame; any other list is copied while it is scored, one subset at
   a time. The date check, the lead-0 frame and the target rows are shared by the subsets; works with
   `--member-group`; not with `truths`, and for one dataset only. `merge` refuses inputs of different subsets.
+* New metric `crossed_anova: {rows: K, cols: n}` for a crossed ensemble (`K` initial states times the same `n`
+  noise seeds, members row-major): the weighted means of the variance of the row means, the variance of the
+  column means and the interaction mean square, on an `anova_term` axis, from which the initial-state, noise
+  and interaction variance components follow. The run must have exactly `K * n` members.
 
 ### Fixes
 

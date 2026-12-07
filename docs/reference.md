@@ -418,6 +418,9 @@ Per variable and node, with `m` a member, `y` the target, `e` the ensemble mean 
 | `rank_bin_<k>` | `1{below <= k <= below + ties} / (ties + 1)` | 2 | n/a |
 | `reliability_count_<label>_<k>` | `1{c == k}`, `c` the member exceedance count | 1 | n/a |
 | `reliability_event_<label>_<k>` | `1{c == k} * o` | 1 | n/a |
+| `crossed_var_rows` | `var_k(R_k)`, unbiased, `R_k` the mean of row `k` of the `rows x cols` member table | `rows * cols`, exactly | n/a |
+| `crossed_var_cols` | `var_j(C_j)`, unbiased, `C_j` the mean of column `j` | `rows * cols`, exactly | n/a |
+| `crossed_ms_int` | `sum_kj (m_kj - R_k - C_j + G)^2 / ((rows - 1) (cols - 1))`, `G` the grand mean | `rows * cols`, exactly | n/a |
 
 `ensemble_variance` uses `ddof = 1`. `pairs` is computed from the centred members as
 `sum_k (2k - M - 1) * sorted(m - y)_k` for `k = 1..M`: the weights sum to zero, so centring on the target
@@ -593,6 +596,7 @@ are therefore pooled over nodes and init times of a bin, not averages of per-ini
 | `event_frequency_<label>` | `{event_frequency: {...}}` | `event_frequency` | `obar` | 1 |
 | `rank_histogram` | `rank_histogram` | `rank_bin_0..rank_bin_M` | the `M + 1` means, stacked on a `rank` axis | 2 |
 | `outlier_fraction` | `outlier_fraction` | `rank_bin_0`, `rank_bin_M` | `mean(rank_bin_0) + mean(rank_bin_M)` | 2 |
+| `crossed_anova` | `{crossed_anova: {rows: K, cols: n}}` | `crossed_var_rows`, `crossed_var_cols`, `crossed_ms_int` | the three means, stacked on an `anova_term` axis | `K * n`, exactly |
 | `reliability_<label>` | `{reliability: {label: L, thresholds: {...}}}` | `reliability_count_L_0..M`, `reliability_event_L_0..M` | `o_k = h_k / n_k`, stacked on a `probability` axis | 1 |
 | `forecast_frequency_<label>` | `{forecast_frequency: {...}}` | `reliability_count_L_0..M` | `n_k / sum_j n_j`, on the same axis | 1 |
 | `brier_reliability_<label>` | `{brier_reliability: {...}}` | the `2 (M + 1)` level sums | `REL` | 1 |
@@ -710,6 +714,18 @@ or no non-event, where `H_k` or `F_k` is 0/0.
 `outlier_fraction` is the fraction of targets that fell outside the ensemble range, `2 / (M + 1)` for a
 calibrated ensemble, and stores only the two end bins when it is asked for alone.
 
+`crossed_anova` reads the run's `M = K * n` members as a two-way table filled row-major, member `n k + j` in
+row `k` and column `j` (counted from 0), for a crossed design such as `K` initial states times the same `n`
+noise seeds in every row; the run must have exactly `K * n` members, so it cannot be scored on a
+`member_subsets` subset of another size. Its `anova_term` axis holds the weighted means of `var_rows`,
+`var_cols` and `ms_int`, unclipped and linear in the sums, so cells and shards pool exactly. The variance
+components of the two-way random model follow from them: `I = ms_int`, `V_rows = var_rows - ms_int / n` and
+`V_cols = var_cols - ms_int / K`, set to 0 where negative, with fractions of `V_rows + V_cols + I`; average the
+three terms first, never the fractions. The mean within-row variance equals `V_cols + I` and the mean
+within-column variance `V_rows + I` before clipping, identities of the layout. The target plays no part.
+The members of a crossed table share their column seeds, so they are not exchangeable, and the fair scores
+of such a run are not those of an ensemble of `M` independent members.
+
 Missing targets never enter the sums: with `on_missing_target: skip` the frame is dropped entirely, so
 its `n_init` is not incremented either. With `raise` the `MissingTargetError` propagates.
 
@@ -756,12 +772,13 @@ Dimensions and coordinates:
 | `rank` | `rank` | int64 | `0..M`, present only when a metric declares it (`rank_histogram`). |
 | `probability` | `probability` | float64 | `k / M` for `k` in `0..M`, present only when a metric declares it (`reliability`, `forecast_frequency`, `roc_pod`, `roc_pofd`). |
 | `cost_loss` | `cost_loss` | float64 | The configured cost/loss ratios, present only when a metric declares it (`rev`). |
+| `anova_term` | `anova_term` | str | `var_rows`, `var_cols`, `ms_int`, present only when a metric declares it (`crossed_anova`). |
 
 Data variables:
 
 | Variable | Dimensions | Content |
 |---|---|---|
-| `<metric>` | `(lead_time, bin, variable, region)` plus any extra dimension the metric declares | One per configured metric, named by `Metric.name`, derived from the means including the pooled `all` bin. `rank_histogram` is on `(lead_time, bin, variable, region, rank)`, `reliability_<label>`, `forecast_frequency_<label>`, `roc_pod_<label>` and `roc_pofd_<label>` on `(lead_time, bin, variable, region, probability)`, `rev_<label>` on `(lead_time, bin, variable, region, cost_loss)`. |
+| `<metric>` | `(lead_time, bin, variable, region)` plus any extra dimension the metric declares | One per configured metric, named by `Metric.name`, derived from the means including the pooled `all` bin. `rank_histogram` is on `(lead_time, bin, variable, region, rank)`, `reliability_<label>`, `forecast_frequency_<label>`, `roc_pod_<label>` and `roc_pofd_<label>` on `(lead_time, bin, variable, region, probability)`, `rev_<label>` on `(lead_time, bin, variable, region, cost_loss)`, `crossed_anova` on `(lead_time, bin, variable, region, anova_term)`. |
 | `n_init` | `(lead_time, bin)` | Frames, with the `all` bin summed. |
 | `weight_sum` | `(lead_time, bin, variable, region)` | Weight sum of the valid elements, with the `all` bin summed. |
 | `state_sum_<statistic>` | `(lead_time, state_bin, variable, region)` | The raw float64 sums, one per statistic, for example `state_sum_correct_negative_<label>` when `pofd`, `sedi`, `odds_ratio` or `orss` asks for it. |
