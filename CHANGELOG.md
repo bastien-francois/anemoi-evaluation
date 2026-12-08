@@ -11,6 +11,9 @@
 
 ### Features
 
+* Region spec `points: <file.npz>`: the nodes at the file's `latitudes` / `longitudes`, each point matched to its
+  nearest node within 1e-5 degrees. One file serves every grid that holds the points, e.g. a radar mask on a LAM
+  and on the cutouts of different global grids around it, where a `file:` mask needs one `.npy` per grid.
 * `forecast.anemoi_inference.member_inputs`: one anemoi-inference `input` block per member, with
   `{yyyy}`, `{mm}`, `{dd}`, `{hh}`, `{yyyymmdd}` and `{yyyymmddhh}` filled in from the init time. Each
   member's prognostics, and for a checkpoint with boundary forcings (an `output_mask`) its boundaries at every

@@ -341,6 +341,7 @@ mapping falls back to `{global: all}`.
 | `graph_attribute: <name>` | str | A model-graph node attribute cast to bool (`cutout_mask`, ...). |
 | `grid: <i>` | int | Nodes of sub-grid `i` of a cutout or join target dataset, from the per-source counts in `ds.grids`, reduced by `grid_indices`. Raises without a target source that has sub-grids. |
 | `file: <path>` | str | `(N,)` array from a `.npy` file, cast to bool. |
+| `points: <path>` | str | The nodes at the coordinates of a `.npz` file with `latitudes` and `longitudes` (degrees): each point marks its nearest node. Raises if a point has no node within 1e-5 degrees (great circle) or two points share a node. The file does not depend on the grid's size or node order, so one file serves every grid that holds its points. |
 
 ### Time bins (`BinsConfig`)
 

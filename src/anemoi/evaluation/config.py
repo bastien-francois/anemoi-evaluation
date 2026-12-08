@@ -305,8 +305,17 @@ class GridSpec(_Spec):
         return grid.check_shape(np.asarray(targets.grid_mask(self.grid), dtype=bool), f"grid {self.grid}")
 
 
+class PointsSpec(_Spec):
+    """Nodes at the coordinates of a .npz file with `latitudes` and `longitudes`, on any grid that holds them."""
+
+    points: str
+
+    def build(self, grid: Grid, forecast: Any = None, targets: Any = None) -> np.ndarray:
+        return regions.from_points(self.points, grid)
+
+
 WeightsConfig = GraphAttributeSpec | SphericalVoronoiSpec | UniformSpec | FileSpec
-RegionConfig = Literal["all"] | BboxSpec | GraphAttributeSpec | GridSpec | FileSpec
+RegionConfig = Literal["all"] | BboxSpec | GraphAttributeSpec | GridSpec | FileSpec | PointsSpec
 RegionsConfig = dict[str, RegionConfig]
 
 

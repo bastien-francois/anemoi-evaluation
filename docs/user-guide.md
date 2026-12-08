@@ -391,6 +391,7 @@ regions:
   lam: {graph_attribute: cutout_mask}     # a boolean node attribute of the training graph
   alps: {bbox: {north: 48.0, west: 5.5, south: 45.5, east: 11.0}}
   lam_grid: {grid: 0}                     # sub-grid 0 of a cutout or join target dataset
+  radar: {points: radar_cells.npz}        # the nodes at the file's latitudes / longitudes, on any grid holding them
 ```
 
 Every spec is in the reference, for [weights](reference.md#weights) and [regions](reference.md#regions).
